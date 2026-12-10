@@ -266,6 +266,17 @@
     });
   }
 
+  /** A host's name as the list carries it: capitals, digits, spaces, - and _, eight at most. Often empty. */
+  function cleanName(raw) {
+    return String(raw === undefined || raw === null ? "" : raw)
+      .toUpperCase()
+      .replace(/[^A-Z0-9 _-]/g, "")
+      .replace(/ +/g, " ")
+      .trim()
+      .slice(0, 8)
+      .trim();
+  }
+
   /** A room as the list carries it, or null if it is not a well-formed one. */
   function cleanRoom(r) {
     if (!r || typeof r !== "object") return null;
@@ -275,7 +286,7 @@
       v = Math.floor(Number(v));
       return v >= lo && v <= hi ? v : lo;
     }
-    return { code: code, humans: whole(r.humans, 1, 4), cpu: whole(r.cpu, 0, 3), diff: whole(r.diff, 0, 2) };
+    return { code: code, humans: whole(r.humans, 1, 4), cpu: whole(r.cpu, 0, 3), diff: whole(r.diff, 0, 2), name: cleanName(r.name) };
   }
 
   function cleanRooms(list) {
@@ -295,7 +306,8 @@
    * The public room list. Watches it, and optionally lists a room of your own.
    * on: { rooms(list), state("connecting" | "live" | "down") }
    * Returns { publish(room or null), close() }. A room is
-   * { code, humans, cpu, diff }; publish(null) takes it off the list.
+   * { code, humans, cpu, diff, name }, where name is the host's tank name if
+   * they gave it one; publish(null) takes it off the list.
    *
    * Whoever holds LOBBY_ID keeps the list and sends it to every link whenever
    * it changes. A room lives exactly as long as its host's link to the holder.

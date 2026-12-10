@@ -1879,12 +1879,15 @@
         const who = document.createElement("span");
         who.className = "rooms-who";
         who.textContent =
-          r.humans + " of 4 players" + (r.cpu ? " · " + r.cpu + " CPU tank" + (r.cpu > 1 ? "s" : "") + " on " + DIFF[r.diff] : "");
+          (r.name ? r.name + "'s room · " : "") +
+          r.humans +
+          " of 4 players" +
+          (r.cpu ? " · " + r.cpu + " CPU tank" + (r.cpu > 1 ? "s" : "") + " on " + DIFF[r.diff] : "");
         const go = document.createElement("a");
         go.className = "btn btn-go";
         go.href = "play.html?room=" + encodeURIComponent(r.code);
         go.textContent = "JOIN";
-        go.setAttribute("aria-label", "Join room " + r.code);
+        go.setAttribute("aria-label", "Join " + (r.name ? r.name + "'s room, " : "room ") + r.code);
         li.appendChild(code);
         li.appendChild(who);
         li.appendChild(go);

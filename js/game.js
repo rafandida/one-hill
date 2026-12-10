@@ -99,17 +99,32 @@
   const MAX_HP = 80;
   const CREW_MAX = 8;
 
-  // Tank colors: 1990 cyan, magenta, yellow, green; 2026 orange, blue, pink, green.
-  const PLAYER_KEYS = ["lcyan", "lmag", "yellow", "lgreen"];
-  const PLAYER_DIM_KEYS = ["cyan", "magenta", "brown", "green"];
-  const PLAYER_KEYS_2026 = ["yellow", "lcyan", "lmag", "lgreen"];
-  const PLAYER_DIM_2026 = ["#b33800", "#1538b3", "#9e1762", "#00734c"];
-  const PLAYER_COLORS = PLAYER_KEYS.map(function (k) {
-    return C[k];
-  });
-  const PLAYER_DIM = PLAYER_DIM_KEYS.map(function (k) {
-    return C[k];
-  });
+  // Tank colors, by number. Each has a 1990 and a 2026 look, plus a darker
+  // shade for the hull. The first four are what the seats get unasked: 1990
+  // cyan, magenta, yellow, green; 2026 orange, blue, pink, green. The last two
+  // (1990 red and white; 2026 ochre and purple) are there to be picked. 1990
+  // has no blue tank: it vanishes into the night sky. A tank keeps its number
+  // across eras and across screens, so online players in different eras still
+  // agree on who is who.
+  const TANK_HUES = [
+    { k: "lcyan", dk: "cyan", k26: "yellow", d26: "#b33800" },
+    { k: "lmag", dk: "magenta", k26: "lcyan", d26: "#1538b3" },
+    { k: "yellow", dk: "brown", k26: "lmag", d26: "#9e1762" },
+    { k: "lgreen", dk: "green", k26: "lgreen", d26: "#00734c" },
+    { k: "lred", dk: "red", c26: "#b88200", d26: "#7a5600" },
+    { k: "white", dk: "gray", c26: "#9a2fe0", d26: "#6a1aa3" },
+  ];
+
+  function hueColor(hue) {
+    const t = TANK_HUES[hue] || TANK_HUES[0];
+    return MODERN ? t.c26 || C[t.k26] : C[t.k];
+  }
+
+  function hueDim(hue) {
+    const t = TANK_HUES[hue] || TANK_HUES[0];
+    return MODERN ? t.d26 : C[t.dk];
+  }
+
   const DIFF_NAMES = ["ROOKIE", "LOBBER", "WINDMASTER"];
   const DIFF_LABELS = ["EASY", "NORMAL", "HARD"];
   const CPU_CALLSIGNS = ["VIPER", "HAMMER", "BRUTUS"];
@@ -228,7 +243,7 @@
     { bot: true, code: "SKIRMISH", cpu: 2, diff: 1 },
     { bot: true, code: "BRAWL", cpu: 3, diff: 2 },
   ];
-  const MENU_MODES = { title: true, lobby: true, join: true, netdown: true };
+  const MENU_MODES = { title: true, lobby: true, join: true, netdown: true, setup: true };
 
   // ---------------------------------------------------------------------------
   // Utilities
@@ -240,6 +255,159 @@
   function irand(a, b, rng) {
     return a + Math.floor((rng || Math.random)() * (b - a + 1));
   }
+
+  // ---------------------------------------------------------------------------
+  // Names and colors. A player can name their tank and pick its color; both
+  // are kept in this browser for up to four players. The first is you (vs CPU,
+  // the Daily Hill, online, and P1 in hotseat), the rest are the other hotseat
+  // seats. The four always hold four different colors.
+  // ---------------------------------------------------------------------------
+  const NAME_MAX = 8;
+  const PROFILE_KEY = "onehill-players-v1";
+  // Names a player can't take: the CPU tanks' own, and words the game says about tanks.
+  const RESERVED_NAMES = DIFF_NAMES.concat(CPU_CALLSIGNS, ["YOU", "CPU", "BOT"]);
+
+  /** A name while it is being typed: capitals, digits, spaces, - and _. */
+  function typeName(raw) {
+    return String(raw === undefined || raw === null ? "" : raw)
+      .toUpperCase()
+      .replace(/[^A-Z0-9 _-]/g, "")
+      .replace(/ +/g, " ")
+      .replace(/^ /, "")
+      .slice(0, NAME_MAX);
+  }
+
+  /** A finished name, or "" where the seat keeps its P-number: nothing typed, or a name the game uses itself. */
+  function cleanName(raw) {
+    const s = typeName(raw).trim();
+    if (!s || /^P[1-4]$/.test(s) || /-BOT$/.test(s) || RESERVED_NAMES.indexOf(s) >= 0) return "";
+    return s;
+  }
+
+  /** A name another screen sent: this game's letters only, and short enough for the top bar. */
+  function safeName(raw, seat) {
+    const s = String(raw === undefined || raw === null ? "" : raw)
+      .toUpperCase()
+      .replace(/[^A-Z0-9 _-]/g, "")
+      .replace(/ +/g, " ")
+      .trim()
+      .slice(0, 10)
+      .trim();
+    return s || "P" + ((seat | 0) + 1);
+  }
+
+  /** What a tank is called once a bot drives it. Never longer than the longest CPU name. */
+  function botName(name) {
+    return name.slice(0, 6).trim() + "-BOT";
+  }
+
+  /** A color number, or -1 for "whatever the seat gets". */
+  function cleanHue(v) {
+    if (typeof v !== "number") return -1;
+    v = Math.floor(v);
+    return v >= 0 && v < TANK_HUES.length ? v : -1;
+  }
+
+  function freeHue(used) {
+    for (let h = 0; h < TANK_HUES.length; h++) {
+      if (!used[h]) return h;
+    }
+    return 0;
+  }
+
+  /**
+   * Names and colors for a series. `wants` is what each human seat asked for
+   * ({ name, hue }, or nothing), in seat order; CPU tanks fill the other seats.
+   * Where two seats ask for the same name or color the earlier one keeps it:
+   * the later one gets its P-number, or the first color still free. A color
+   * somebody picked beats a seat's unasked one.
+   */
+  function seatLooks(wants, total, difficulty) {
+    const humans = Math.min(wants.length, total);
+    const out = [];
+    const names = {};
+    const used = {};
+    for (let i = 0; i < total; i++) {
+      let name;
+      let hue = -1;
+      if (i < humans) {
+        name = cleanName(wants[i] && wants[i].name);
+        if (!name || names[name]) name = "P" + (i + 1);
+        hue = cleanHue(wants[i] && wants[i].hue);
+        if (hue >= 0 && used[hue]) hue = -1;
+      } else {
+        name = total - humans === 1 ? DIFF_NAMES[difficulty] : CPU_CALLSIGNS[i - humans];
+      }
+      names[name] = true;
+      if (hue >= 0) used[hue] = true;
+      out.push({ name: name, hue: hue });
+    }
+    for (let i = 0; i < total; i++) {
+      if (out[i].hue >= 0) continue;
+      out[i].hue = used[i] ? freeHue(used) : i;
+      used[out[i].hue] = true;
+    }
+    return out;
+  }
+
+  /** Looks as a host sent them: checked, never trusted. */
+  function cleanLooks(list) {
+    const out = [];
+    if (!Array.isArray(list)) return out;
+    for (let i = 0; i < list.length && i < MAX_TANKS; i++) {
+      const l = list[i] || {};
+      const hue = cleanHue(l.hue);
+      out.push({ name: safeName(l.name, i), hue: hue < 0 ? i : hue });
+    }
+    return out;
+  }
+
+  /** Give a player a color. Whoever had it takes the old one, so the four stay different. */
+  function setHue(players, row, hue) {
+    const old = players[row].hue;
+    if (old === hue) return;
+    for (let i = 0; i < players.length; i++) {
+      if (i !== row && players[i].hue === hue) players[i].hue = old;
+    }
+    players[row].hue = hue;
+    players[row].picked = true;
+  }
+
+  /** Lives in this browser only. Storage can be missing or blocked. */
+  const Profile = {
+    load: function () {
+      let s = null;
+      try {
+        s = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
+      } catch (e) {
+        s = null;
+      }
+      const list = s && Array.isArray(s.players) ? s.players : [];
+      const players = [];
+      const used = {};
+      for (let i = 0; i < MAX_TANKS; i++) {
+        const p = list[i] && typeof list[i] === "object" ? list[i] : {};
+        let hue = cleanHue(p.hue);
+        if (hue >= 0 && used[hue]) hue = -1;
+        if (hue >= 0) used[hue] = true;
+        // `picked`: the player chose this color, so online it is asked for by number.
+        players.push({ name: cleanName(p.name), hue: hue, picked: !!p.picked && hue >= 0 });
+      }
+      for (let i = 0; i < MAX_TANKS; i++) {
+        if (players[i].hue >= 0) continue;
+        players[i].hue = used[i] ? freeHue(used) : i;
+        used[players[i].hue] = true;
+      }
+      return { players: players };
+    },
+    save: function (profile) {
+      try {
+        localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+      } catch (e) {
+        /* private window or storage off: the names last until the page closes */
+      }
+    },
+  };
 
   // ---------------------------------------------------------------------------
   // Daily Hill — one hill a day, the same for everyone: map, wind, crates, the
@@ -1122,6 +1290,7 @@
       text: feat.text + "!",
       who: owner ? owner.name + (bonus ? "  +$" + bonus : "") : "",
       color: feat.own ? C.lred : owner ? owner.color : C.yellow,
+      hue: !feat.own && owner ? owner.hue : -1,
       tier: feat.tier,
       own: !!feat.own,
       x: x,
@@ -1276,6 +1445,7 @@
         vx: Math.cos(a) * sp,
         vy: Math.sin(a) * sp - 80,
         c: i % 3 === 0 ? C.dgray : tank.color,
+        own: i % 3 !== 0,
       });
     }
     burst(game, tank.x, tank.y - 4, 22, {
@@ -1805,6 +1975,11 @@
     // Room chat: recent lines, and whether the chat box has the keyboard.
     this.chat = [];
     this.chatOpen = false;
+    // Names and colors: what is saved, and the screen that edits it while it is open.
+    this.profile = Profile.load();
+    this.setup = null;
+    this.askName = null;
+    this.nameFocus = false;
     // 3D view (js/view3d.js): wanted, the renderer, and whether this frame used it.
     this.view3d = false;
     this.v3 = null;
@@ -1818,8 +1993,16 @@
     this.rebuildStars();
   }
 
+  /** The title screen's rows, top to bottom. `pick` is whatever the mode asks next. */
+  Game.prototype.titleRowIds = function () {
+    const ids = ["mode", "pick"];
+    if (this.playMode === "cpu") ids.push("cpu");
+    ids.push("tank", "sound");
+    return ids;
+  };
+
   Game.prototype.titleRows = function () {
-    return this.playMode === "cpu" ? 4 : 3;
+    return this.titleRowIds().length;
   };
 
   /** Random numbers for one part of the game: seeded on the Daily Hill, free everywhere else. */
@@ -1931,24 +2114,38 @@
     }
   };
 
+  /** What this screen's player asks a room for: their name, and a color if they picked one. */
+  Game.prototype.myWant = function () {
+    const p = this.profile.players[0];
+    return { name: cleanName(p.name), hue: p.picked ? p.hue : -1 };
+  };
+
+  /** Names and colors for a new series: the room's when online, otherwise the ones saved here. */
+  Game.prototype.seriesLooks = function (n, humans) {
+    if (this.net) return this.roomLooks();
+    const wants = [];
+    for (let i = 0; i < humans && !this.demo; i++) {
+      wants.push({ name: this.profile.players[i].name, hue: this.profile.players[i].hue });
+    }
+    return seatLooks(wants, n, this.difficulty);
+  };
+
   Game.prototype.startSeries = function () {
     if (this.net) this.hostSeatSeries();
     if (this.playMode === "daily" && !this.net && !this.demo) this.beginDaily();
     this.applyModeCounts();
     const n = this.tankCount;
     const humans = this.humanCount;
+    const looks = this.seriesLooks(n, humans);
     this.roster = [];
     for (let i = 0; i < n; i++) {
       const human = i < humans;
       this.roster.push({
         id: i,
-        name: human
-          ? "P" + (i + 1)
-          : n - humans === 1
-            ? DIFF_NAMES[this.difficulty]
-            : CPU_CALLSIGNS[i - humans],
-        color: PLAYER_COLORS[i],
-        dim: PLAYER_DIM[i],
+        name: looks[i].name,
+        hue: looks[i].hue,
+        color: hueColor(looks[i].hue),
+        dim: hueDim(looks[i].hue),
         human: human,
         cash: 250,
         wins: 0,
@@ -2038,6 +2235,7 @@
       this.tanks.push({
         id: src.id,
         name: src.name,
+        hue: src.hue,
         color: src.color,
         dim: src.dim,
         human: src.human,
@@ -2204,7 +2402,7 @@
         bits.push("+150 alive");
       }
       r.cash += pay;
-      if (bits.length) this.roundLines.push({ name: r.name, color: r.color, text: bits.join("  ") });
+      if (bits.length) this.roundLines.push({ id: r.id, name: r.name, color: r.color, text: bits.join("  ") });
     }
     const lead = leaderState(this.roster);
     this.seriesOver = lead.best >= WINS_TO_TAKE || (this.round >= 5 && lead.count === 1) || this.round >= 7;
@@ -2575,13 +2773,14 @@
   };
 
   Game.prototype.nudgeTitle = function (dir) {
-    if (this.titleRow === 0) {
+    const id = this.titleRowIds()[this.titleRow] || "sound";
+    if (id === "mode") {
       const modes = window.TankNet ? ["cpu", "daily", "hotseat", "online"] : ["cpu", "daily", "hotseat"];
       const i = modes.indexOf(this.playMode);
       this.playMode = modes[(i + dir + modes.length) % modes.length];
-    } else if (this.titleRow === 1 && this.playMode === "daily") {
+    } else if (id === "pick" && this.playMode === "daily") {
       return;
-    } else if (this.titleRow === 1) {
+    } else if (id === "pick") {
       if (this.playMode === "cpu") {
         this.difficulty = (this.difficulty + dir + 3) % 3;
       } else if (this.playMode === "online") {
@@ -2591,10 +2790,13 @@
         if (this.hotseatPlayers < 2) this.hotseatPlayers = 4;
         if (this.hotseatPlayers > 4) this.hotseatPlayers = 2;
       }
-    } else if (this.titleRow === 2 && this.playMode === "cpu") {
+    } else if (id === "cpu") {
       this.cpuCount += dir;
       if (this.cpuCount < 1) this.cpuCount = 3;
       if (this.cpuCount > 3) this.cpuCount = 1;
+    } else if (id === "tank") {
+      this.openSetup();
+      return;
     } else {
       Sfx.muted = !Sfx.muted;
     }
@@ -2617,6 +2819,11 @@
       Sfx.ui();
     }
     if (consume("Enter") || consume(" ") || consume("Spacebar")) {
+      // On the TANK row, Enter opens the name and color screen instead of starting.
+      if (this.titleRowIds()[this.titleRow] === "tank") {
+        this.openSetup();
+        return;
+      }
       Sfx.ui();
       this.startFromTitle();
     }
@@ -2625,6 +2832,159 @@
       Sfx.ui();
     }
     if (consume("v") || consume("V")) this.setView(!this.view3d);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Name and color screen. Opened from the title screen's TANK row, or from an
+  // online room. It edits one player (you), or every seat in hotseat. Letters
+  // go to the name, so only the arrow keys, Enter and Esc steer it.
+  // ---------------------------------------------------------------------------
+  /** How many players the screen edits: every seat in hotseat, otherwise just you. */
+  Game.prototype.setupRows = function () {
+    return this.playMode === "hotseat" && !this.net ? this.hotseatPlayers : 1;
+  };
+
+  Game.prototype.openSetup = function () {
+    this.setup = { back: this.mode, row: 0, note: "", boxes: [] };
+    this.mode = "setup";
+    flushTaps();
+    Sfx.ui();
+    // In a room, say so up front if someone ahead of you already has your color.
+    const mine = this.profile.players[0];
+    if (this.net && mine.picked && this.setupTaken(0)[mine.hue]) this.setup.note = "SOMEONE HERE HAS THAT COLOR. PICK ANOTHER.";
+  };
+
+  /** Colors the other players hold: the other hotseat seats, or the other people in the room. */
+  Game.prototype.setupTaken = function (row) {
+    const taken = {};
+    const net = this.net;
+    if (net) {
+      const looks = this.lobbyLooks();
+      const humans = net.host ? net.seats.length : net.humans;
+      for (let i = 0; i < humans && i < looks.length; i++) {
+        if (i !== net.seat) taken[looks[i].hue] = true;
+      }
+      return taken;
+    }
+    const n = this.setupRows();
+    for (let i = 0; i < n; i++) {
+      if (i !== row) taken[this.profile.players[i].hue] = true;
+    }
+    return taken;
+  };
+
+  Game.prototype.setupName = function (row, raw) {
+    const p = this.profile.players[row];
+    const next = typeName(raw);
+    if (!p || next === p.name) return;
+    p.name = next;
+    this.setup.note = "";
+    Sfx.tick();
+  };
+
+  /** Step to the next color nobody else on the screen holds. */
+  Game.prototype.setupStepHue = function (row, dir) {
+    const p = this.profile.players[row];
+    const taken = this.setupTaken(row);
+    const n = TANK_HUES.length;
+    let hue = p.hue;
+    for (let k = 0; k < n; k++) {
+      hue = (hue + dir + n) % n;
+      if (!taken[hue]) break;
+    }
+    if (taken[hue] || hue === p.hue) {
+      Sfx.deny();
+      return;
+    }
+    setHue(this.profile.players, row, hue);
+    this.setup.note = "";
+    Sfx.ui();
+  };
+
+  /** Take a color outright (a click). In hotseat, whoever had it gets yours. */
+  Game.prototype.setupPickHue = function (row, hue) {
+    if (this.net && this.setupTaken(row)[hue]) {
+      this.setup.note = "SOMEONE HERE HAS THAT COLOR. PICK ANOTHER.";
+      Sfx.deny();
+      return;
+    }
+    setHue(this.profile.players, row, hue);
+    this.setup.note = "";
+    Sfx.ui();
+  };
+
+  /** Tidy the names and keep them. The screen itself stays as it is. */
+  Game.prototype.saveSetup = function () {
+    const list = this.profile.players;
+    for (let i = 0; i < list.length; i++) list[i].name = cleanName(list[i].name);
+    Profile.save(this.profile);
+    this.setup = null;
+  };
+
+  /** Leave the screen. Enter (`check`) first refuses names the game can't use; Esc just leaves. */
+  Game.prototype.closeSetup = function (check) {
+    const st = this.setup;
+    const list = this.profile.players;
+    const n = this.setupRows();
+    for (let i = 0; i < n && check; i++) {
+      const typed = typeName(list[i].name).trim();
+      let why = "";
+      // A seat's own number is fine to type: it is what an empty box shows anyway.
+      const own = "P" + ((n > 1 ? i : this.net && this.net.seat >= 0 ? this.net.seat : 0) + 1);
+      if (typed && typed !== own && !cleanName(typed)) why = typed + " IS TAKEN. TRY ANOTHER NAME.";
+      for (let j = 0; j < i && !why; j++) {
+        if (typed && typed === typeName(list[j].name).trim()) why = "TWO TANKS CAN'T SHARE A NAME.";
+      }
+      if (why) {
+        st.row = i;
+        st.note = why;
+        Sfx.deny();
+        return;
+      }
+    }
+    const back = st.back === "lobby" && this.net ? "lobby" : "title";
+    this.saveSetup();
+    this.mode = back;
+    flushTaps();
+    Sfx.ui();
+    if (back === "lobby") this.sendLook();
+  };
+
+  Game.prototype.handleSetupInput = function () {
+    const st = this.setup;
+    const n = this.setupRows();
+    if (st.row >= n) st.row = n - 1;
+    while (taps.length && this.mode === "setup") {
+      const k = taps.shift();
+      const p = this.profile.players[st.row];
+      if (k === "Escape" || k === "Esc") this.closeSetup(false);
+      else if (k === "Enter") this.closeSetup(true);
+      else if (k === "ArrowUp" || k === "ArrowDown") {
+        if (n > 1) {
+          st.row = (st.row + (k === "ArrowDown" ? 1 : n - 1)) % n;
+          Sfx.ui();
+        }
+      } else if (k === "ArrowLeft" || k === "ArrowRight") this.setupStepHue(st.row, k === "ArrowRight" ? 1 : -1);
+      else if (k === "Backspace" || k === "Delete") this.setupName(st.row, p.name.slice(0, -1));
+      else if (k.length === 1) this.setupName(st.row, p.name + k);
+    }
+  };
+
+  Game.prototype.setupClick = function (p) {
+    const st = this.setup;
+    for (let i = 0; i < st.boxes.length; i++) {
+      const b = st.boxes[i];
+      if (p.x < b.x || p.x > b.x + b.w || p.y < b.y || p.y > b.y + b.h) continue;
+      if (b.kind === "done") {
+        this.closeSetup(true);
+        return;
+      }
+      st.row = b.row;
+      if (b.kind === "hue") this.setupPickHue(b.row, b.hue);
+      // A phone has no keys to type on the canvas with: borrow a real text box for its keyboard.
+      else if (COARSE && this.askName) this.askName(this.profile.players[b.row].name);
+      return;
+    }
   };
 
   Game.prototype.startFromTitle = function () {
@@ -2719,8 +3079,16 @@
 
     if (this.net) this.netTick(dt);
 
+    // The host started, or the room closed, while the name screen was open.
+    if (this.setup && this.mode !== "setup") this.saveSetup();
+
     if (this.mode === "title") {
       this.handleTitleInput();
+      return;
+    }
+
+    if (this.mode === "setup") {
+      this.handleSetupInput();
       return;
     }
 
@@ -2957,6 +3325,7 @@
     return {
       id: r.id,
       name: r.name,
+      hue: r.hue,
       human: r.human,
       cash: r.cash,
       wins: r.wins,
@@ -2970,11 +3339,14 @@
   }
 
   function unpackRoster(s) {
+    // A host that sends no color number gets the seat's own.
+    const hue = cleanHue(s.hue) < 0 ? s.id : s.hue;
     return {
       id: s.id,
-      name: s.name,
-      color: PLAYER_COLORS[s.id],
-      dim: PLAYER_DIM[s.id],
+      name: safeName(s.name, s.id),
+      hue: hue,
+      color: hueColor(hue),
+      dim: hueDim(hue),
       human: s.human,
       cash: s.cash,
       wins: s.wins,
@@ -2993,10 +3365,52 @@
     return s;
   }
 
-  function seatName(i, humans, cpu, difficulty) {
-    if (i < humans) return "P" + (i + 1);
-    return cpu === 1 ? DIFF_NAMES[difficulty] : CPU_CALLSIGNS[i - humans];
-  }
+  // Names and colors are extras on top of the protocol: a hello, lobby or
+  // roster without them still works, and the seats fall back to P-numbers and
+  // their own colors.
+
+  /** Host: names and colors for every filled seat, as the room would start now. */
+  Game.prototype.roomLooks = function () {
+    const net = this.net;
+    const wants = [];
+    for (let i = 0; i < net.seats.length; i++) {
+      if (!net.seats[i].gone) wants.push({ name: net.seats[i].name, hue: net.seats[i].hue });
+    }
+    return seatLooks(wants, Math.min(MAX_TANKS, wants.length + this.netCpu), this.difficulty);
+  };
+
+  /** Names and colors of the seats in the room, before the series starts. */
+  Game.prototype.lobbyLooks = function () {
+    const net = this.net;
+    if (net.host) return this.roomLooks();
+    const total = Math.min(MAX_TANKS, net.humans + net.cpu);
+    if (net.looks && net.looks.length === total) return net.looks;
+    const wants = [];
+    for (let i = 0; i < net.humans; i++) wants.push(null);
+    return seatLooks(wants, total, this.difficulty);
+  };
+
+  /** What a seat is called right now and its color number: from the series if one is on, else from the room. */
+  Game.prototype.seatLook = function (seat) {
+    const r = this.roster && this.roster[seat];
+    if (r) return { name: r.name, hue: r.hue };
+    const look = this.net ? this.lobbyLooks()[seat] : null;
+    return look || { name: "P" + (seat + 1), hue: clamp(seat, 0, MAX_TANKS - 1) };
+  };
+
+  /** Tell the room what this screen's player is called and which color they want. */
+  Game.prototype.sendLook = function () {
+    const net = this.net;
+    if (!net || net.playing) return;
+    const want = this.myWant();
+    if (net.host) {
+      net.seats[0].name = want.name;
+      net.seats[0].hue = want.hue;
+      this.sendLobby();
+    } else if (net.link) {
+      net.link.send({ t: "look", name: want.name, hue: want.hue });
+    }
+  };
 
   Game.prototype.hostOnline = function () {
     const self = this;
@@ -3005,7 +3419,7 @@
       seat: 0,
       code: "",
       room: null,
-      seats: [{ link: null, gone: false }],
+      seats: [{ link: null, gone: false, name: this.myWant().name, hue: this.myWant().hue }],
       inbox: [],
       error: "",
       note: "",
@@ -3057,6 +3471,7 @@
       link: null,
       humans: 0,
       cpu: 0,
+      looks: null,
       inbox: [],
       note: "",
       noteT: 0,
@@ -3083,7 +3498,8 @@
           return;
         }
         net.link = link;
-        link.send({ t: "hello", v: NET_VERSION });
+        const want = self.myWant();
+        link.send({ t: "hello", v: NET_VERSION, name: want.name, hue: want.hue });
       },
       function (err) {
         if (self.net !== net) return;
@@ -3129,7 +3545,9 @@
         },
       });
     }
-    net.lobby.publish(listed ? { code: net.code, humans: net.seats.length, cpu: this.netCpu, diff: this.difficulty } : null);
+    net.lobby.publish(
+      listed ? { code: net.code, humans: net.seats.length, cpu: this.netCpu, diff: this.difficulty, name: net.seats[0].name || "" } : null
+    );
   };
 
   Game.prototype.netDown = function (why) {
@@ -3176,7 +3594,8 @@
   }
 
   Game.prototype.chatAdd = function (seat, text) {
-    this.chat.push({ seat: seat, text: text, at: performance.now() });
+    const look = this.seatLook(seat);
+    this.chat.push({ seat: seat, name: look.name, hue: look.hue, text: text, at: performance.now() });
     if (this.chat.length > CHAT_KEEP) this.chat.shift();
     Sfx.tick();
   };
@@ -3232,7 +3651,7 @@
     for (let i = 0; i < lines.length; i++) {
       const c = lines[i].c;
       const y = bottom - 7 - i * 14;
-      const name = "P" + (c.seat + 1) + " ";
+      const name = c.name + " ";
       ctx.font = font(11, true);
       const nameW = ctx.measureText(name).width;
       ctx.font = font(11);
@@ -3245,7 +3664,7 @@
       ctx.fillRect(6, y - 7, w, 14);
       ctx.globalAlpha = lines[i].fade;
       ctx.font = font(11, true);
-      ctx.fillStyle = PLAYER_COLORS[c.seat] || C.white;
+      ctx.fillStyle = hueColor(c.hue);
       ctx.fillText(name, 11, y + 1);
       ctx.font = font(11);
       ctx.fillStyle = C.white;
@@ -3301,6 +3720,11 @@
     } else if (m.t === "shopdone") {
       net.shopDone[seat] = true;
       this.hostShopCheck();
+    } else if (m.t === "look" && !net.playing) {
+      // A guest renamed or recolored their tank while the room waits.
+      net.seats[seat].name = cleanName(m.name);
+      net.seats[seat].hue = cleanHue(m.hue);
+      this.sendLobby();
     }
     return true;
   };
@@ -3316,15 +3740,16 @@
       setTimeout(link.close, 400);
       return;
     }
-    net.seats.push({ link: link, gone: false });
+    net.seats.push({ link: link, gone: false, name: cleanName(m.name), hue: cleanHue(m.hue) });
     this.netCpu = Math.min(this.netCpu, MAX_TANKS - net.seats.length);
-    this.lobbyNote("P" + net.seats.length + " JOINED");
+    this.lobbyNote(this.roomLooks()[net.seats.length - 1].name + " JOINED");
     Sfx.pickup();
     this.sendLobby();
   };
 
   Game.prototype.sendLobby = function () {
     const net = this.net;
+    const looks = this.roomLooks();
     for (let i = 1; i < net.seats.length; i++) {
       const s = net.seats[i];
       if (s.gone) continue;
@@ -3335,6 +3760,7 @@
         cpu: this.netCpu,
         diff: this.difficulty,
         code: net.code,
+        looks: looks,
       });
     }
     this.syncListing();
@@ -3356,7 +3782,7 @@
 
   Game.prototype.hostLost = function (seat) {
     const net = this.net;
-    const label = "P" + (seat + 1);
+    const label = this.seatLook(seat).name;
     Sfx.deny();
     if (!net.playing) {
       net.seats.splice(seat, 1);
@@ -3368,7 +3794,7 @@
     const r = this.roster && this.roster[seat];
     if (!r || !r.human) return;
     r.human = false;
-    r.name = label + "-BOT";
+    r.name = botName(label);
     const t = this.tanks.filter(function (tk) {
       return tk.id === seat;
     })[0];
@@ -3398,7 +3824,7 @@
     const waiting = [];
     for (let i = 0; i < net.seats.length; i++) {
       const done = i === 0 ? this.mode === "shop" && this.shopReady : net.seats[i].gone || net.shopDone[i];
-      if (!done) waiting.push("P" + (i + 1));
+      if (!done) waiting.push(this.roster[i] ? this.roster[i].name : "P" + (i + 1));
     }
     net.waiting = waiting;
     if (waiting.length) {
@@ -3494,6 +3920,7 @@
       net.humans = m.humans;
       net.cpu = m.cpu;
       net.code = m.code;
+      net.looks = cleanLooks(m.looks);
       this.difficulty = m.diff;
       if (this.mode === "join") {
         this.mode = "lobby";
@@ -3514,26 +3941,30 @@
     } else if (m.t === "left") {
       this.guestLost(m);
     } else if (m.t === "wait") {
-      net.waiting = m.names || [];
+      net.waiting = (Array.isArray(m.names) ? m.names : []).slice(0, MAX_TANKS).map(function (n) {
+        return safeName(n, 0);
+      });
     }
     return true;
   };
 
   Game.prototype.guestLost = function (m) {
     const r = this.roster && this.roster[m.id];
+    const was = r ? r.name : "P" + ((m.id | 0) + 1);
+    const name = safeName(m.name, m.id);
     if (r) {
       r.human = false;
-      r.name = m.name;
+      r.name = name;
     }
     const t = this.tanks.filter(function (tk) {
       return tk.id === m.id;
     })[0];
     if (t) {
       t.human = false;
-      t.name = m.name;
+      t.name = name;
       t.netAim = null;
     }
-    this.banner = "P" + (m.id + 1) + " LEFT · BOT DRIVES";
+    this.banner = was + " LEFT · BOT DRIVES";
     this.bannerT = 1.6;
     Sfx.deny();
   };
@@ -3566,6 +3997,7 @@
       if (!t || t.id !== src.id) continue;
       if (t.alive && !src.alive) t.death = 0;
       for (let k = 0; k < TANK_SYNC.length; k++) t[TANK_SYNC[k]] = src[TANK_SYNC[k]];
+      t.name = safeName(t.name, t.id);
       t.ammo = unpackAmmo(src.ammo);
       t.dropped = true;
       t.netAim = null;
@@ -3604,9 +4036,9 @@
     const roster = this.roster;
     this.roundLines = (s.lines || []).map(function (l) {
       const r = roster.find(function (x) {
-        return x.name === l.name;
+        return x.id === l.id;
       });
-      return { name: l.name, text: l.text, color: r ? r.color : tint(l.color) };
+      return { id: l.id, name: r ? r.name : safeName(l.name, 0), text: String(l.text), color: r ? r.color : tint(l.color) };
     });
     this.seriesOver = s.seriesOver;
     this.round = s.round;
@@ -3676,6 +4108,10 @@
   };
 
   Game.prototype.handleLobbyInput = function () {
+    if (this.net.code && (consume("n") || consume("N"))) {
+      this.openSetup();
+      return;
+    }
     if (!this.net.host) {
       flushTaps();
       return;
@@ -3755,6 +4191,7 @@
       if (b.id === "share") this.shareInvite();
       else if (b.id === "start") this.hostStart();
       else if (b.id === "leave") this.toTitle();
+      else if (b.id === "tank") this.openSetup();
       else {
         this.lobbyRow = b.id === "cpu" ? 0 : b.id === "diff" ? 1 : 2;
         this.nudgeLobby(1);
@@ -4287,7 +4724,9 @@
       return;
     }
 
-    const col = tank.alive ? (tank.flash > 0 ? C.white : tank.color) : C.dgray;
+    // A hit flashes the tank white. A white tank flashes yellow instead.
+    const flash = tank.color === C.white ? C.yellow : C.white;
+    const col = tank.alive ? (tank.flash > 0 ? flash : tank.color) : C.dgray;
     const dim = tank.alive ? tank.dim : C.black;
 
     ctx.save();
@@ -4763,20 +5202,37 @@
         hint: this.cpuCount + 1 + " tanks on the hill",
       });
     }
+    // Your tank: its color, then its name. Hotseat shows one color per seat.
+    const seats = this.profile.players.slice(0, this.setupRows());
+    rows.push({
+      label: seats.length > 1 ? "TANKS" : "TANK",
+      value: seats.length > 1 ? "" : seats[0].name || "P1",
+      hint: "ENTER to edit",
+      hues: seats.map(function (p) {
+        return p.hue;
+      }),
+    });
     rows.push({ label: "SOUND", value: Sfx.muted ? "OFF" : "ON", hint: "M mutes anytime" });
+    if (this.titleRow >= rows.length) this.titleRow = rows.length - 1;
 
     this.titleBoxes = [];
     ctx.font = font(14);
     ctx.textAlign = "left";
-    const rowGap = rows.length > 3 ? 22 : 27;
+    const rowGap = rows.length > 4 ? 18 : 22;
     for (let i = 0; i < rows.length; i++) {
       const y = 140 + i * rowGap;
       const sel = this.titleRow === i;
       this.titleBoxes.push({ i: i, x: 118, y: y - 3, w: 404, h: rowGap });
       ctx.fillStyle = sel ? C.yellow : C.gray;
       ctx.fillText((sel ? "> " : "  ") + rows[i].label, 126, y);
+      let vx = 276;
+      const hues = rows[i].hues || [];
+      for (let k = 0; k < hues.length; k++) {
+        swatch(ctx, vx, y + 1, 11, hues[k]);
+        vx += 15;
+      }
       ctx.fillStyle = sel ? C.white : C.lcyan;
-      ctx.fillText(rows[i].value, 276, y);
+      ctx.fillText(rows[i].value, vx + (hues.length ? 3 : 0), y);
       ctx.fillStyle = C.dgray;
       ctx.fillText(rows[i].hint, 396, y);
     }
@@ -4817,6 +5273,138 @@
     ctx.fillText("A/D angle  W/S power  SPACE fire  1-6 weapons  T arc  M mute" + (window.TankView3D && window.TankView3D.supported ? "  V 3D" : ""), W / 2, 302);
     ctx.fillStyle = C.dgray;
     ctx.fillText("Kills & great shots pay. Shoot crates for loot. Water swallows shells.", W / 2, 322);
+  };
+
+  /** A square of a tank color. 2026 rounds it and inks the edge, since paper is pale. */
+  function swatch(ctx, x, y, size, hue) {
+    ctx.fillStyle = hueColor(hue);
+    if (MODERN) {
+      roundPath(ctx, x + 0.5, y + 0.5, size - 1, size - 1, Math.min(4, size / 4));
+      ctx.fill();
+      ctx.strokeStyle = C.black;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    } else {
+      ctx.fillRect(x, y, size, size);
+    }
+  }
+
+  Game.prototype.drawSetup = function (ctx) {
+    const st = this.setup;
+    const n = this.setupRows();
+    const list = this.profile.players;
+    this.drawMenuPanel(ctx);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = C.yellow;
+    ctx.font = font(22, true);
+    ctx.fillText(n > 1 ? "NAME YOUR TANKS" : "NAME YOUR TANK", W / 2, 58);
+
+    st.boxes = [];
+    const top = 190 - n * 23;
+    // What an unnamed tank is called: its seat number, which online is the room's to give.
+    const mySeat = this.net && this.net.seat >= 0 ? this.net.seat : 0;
+    const cell = 17;
+    const boxX = 184;
+    const boxW = cell * NAME_MAX;
+    for (let i = 0; i < n; i++) {
+      const p = list[i];
+      const y = top + i * 46;
+      const mid = y + 20;
+      const sel = st.row === i;
+      const taken = this.setupTaken(i);
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.font = font(13, sel);
+      ctx.fillStyle = sel ? C.yellow : C.gray;
+      const number = "P" + ((n > 1 ? i : mySeat) + 1);
+      ctx.fillText((sel ? "> " : "  ") + (n > 1 ? number : "YOU"), 90, mid);
+
+      // The tank itself, twice the size it is on the hill.
+      ctx.save();
+      ctx.translate(150, y + 34);
+      ctx.scale(2, 2);
+      drawTankSprite(ctx, { x: 0, y: 0, alive: true, color: hueColor(p.hue), dim: hueDim(p.hue), angle: 55, flash: 0, shields: 0, death: 0, bits: null });
+      ctx.restore();
+
+      // Name box: one cell per letter, like the invite code.
+      const typing = sel && (!COARSE || this.nameFocus);
+      ctx.strokeStyle = typing ? C.yellow : sel ? C.lcyan : C.dgray;
+      ctx.lineWidth = 1;
+      if (MODERN) {
+        roundPath(ctx, boxX + 0.5, y + 7.5, boxW - 1, 25, 4);
+        ctx.fillStyle = C.black;
+        ctx.fill();
+        ctx.lineWidth = typing ? 2 : 1;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = "#1a1a1a";
+        ctx.fillRect(boxX, y + 7, boxW, 26);
+        ctx.strokeRect(boxX + 0.5, y + 7.5, boxW - 1, 25);
+      }
+      if (p.name) {
+        ctx.font = font(16, true);
+        ctx.textAlign = "center";
+        ctx.fillStyle = MODERN ? PAPER : C.white;
+        for (let k = 0; k < p.name.length; k++) ctx.fillText(p.name[k], boxX + cell * (k + 0.5), mid + 1);
+      } else if (!typing) {
+        ctx.font = font(11);
+        ctx.textAlign = "left";
+        ctx.fillStyle = MODERN ? C.dgray : C.gray;
+        ctx.fillText(COARSE ? "TAP TO NAME" : number, boxX + 7, mid + 1);
+      }
+      if (typing && p.name.length < NAME_MAX && Math.floor(this.time * 3) % 2 === 0) {
+        ctx.fillStyle = C.yellow;
+        ctx.fillRect(boxX + cell * p.name.length + 3, y + 26, cell - 6, 2);
+      }
+      st.boxes.push({ kind: "name", row: i, x: boxX, y: y + 4, w: boxW, h: 32 });
+
+      // Colors. One somebody else has is faded: the arrow keys step past it.
+      for (let h = 0; h < TANK_HUES.length; h++) {
+        const sx = 340 + h * 30;
+        const sy = y + 9;
+        ctx.globalAlpha = taken[h] && p.hue !== h ? 0.28 : 1;
+        swatch(ctx, sx, sy, 22, h);
+        ctx.globalAlpha = 1;
+        if (p.hue === h) {
+          ctx.strokeStyle = MODERN ? C.black : sel ? C.yellow : C.white;
+          ctx.lineWidth = MODERN ? 2 : 1;
+          if (MODERN) {
+            roundPath(ctx, sx - 3, sy - 3, 28, 28, 7);
+            ctx.stroke();
+          } else {
+            ctx.strokeRect(sx - 3.5, sy - 3.5, 29, 29);
+          }
+          ctx.lineWidth = 1;
+        }
+        st.boxes.push({ kind: "hue", row: i, hue: h, x: sx - 4, y: sy - 4, w: 30, h: 30 });
+      }
+    }
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.font = font(11);
+    if (st.note) {
+      ctx.fillStyle = C.lred;
+      ctx.fillText(st.note, W / 2, 279);
+    } else {
+      ctx.fillStyle = C.gray;
+      const keep = n > 1 ? "Leave a box empty to keep its number." : "Leave it empty to stay P" + (mySeat + 1) + ".";
+      ctx.fillText("Up to " + NAME_MAX + " letters or digits. " + keep, W / 2, 279);
+    }
+
+    const done = { kind: "done", x: W / 2 - 57, y: 295, w: 114, h: 22 };
+    menuButton(ctx, done.x, done.y, done.w, done.h, "DONE", C.lgreen);
+    st.boxes.push(done);
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = C.white;
+    ctx.font = font(11);
+    let keysLine = "TYPE  name     ← →  color     " + (n > 1 ? "↑ ↓  player     " : "") + "ENTER  done";
+    if (COARSE) keysLine = "Tap a box to type a name. Tap a color to take it.";
+    ctx.fillText(keysLine, W / 2, 327);
   };
 
   /** Today's info for the title screen, refreshed when the date rolls over. */
@@ -4973,8 +5561,10 @@
     ctx.font = font(13);
     let score = "SERIES  ";
     for (let i = 0; i < this.roster.length; i++) {
-      score += this.roster[i].name + " " + this.roster[i].wins + "   ";
+      score += this.roster[i].name + " " + this.roster[i].wins + (i < this.roster.length - 1 ? "   " : "");
     }
+    // Four long names don't fit the panel at full size.
+    if (ctx.measureText(score).width > 436) ctx.font = font(11);
     ctx.fillStyle = C.white;
     ctx.fillText(score, W / 2, top + tall - 48 - extra);
     this.shareBox = null;
@@ -5065,7 +5655,7 @@
     let note = this.shopNote;
     if (ready) {
       const waiting = this.net.waiting;
-      note = waiting.length ? "WAITING FOR " + waiting.join(" ") : "WAITING FOR THE OTHERS";
+      note = waiting.length ? "WAITING FOR " + waiting.join(", ") : "WAITING FOR THE OTHERS";
     }
     if (note) {
       ctx.fillStyle = ready ? C.yellow : C.lgreen;
@@ -5149,13 +5739,14 @@
 
     const humans = net.host ? net.seats.length : net.humans;
     const cpu = net.host ? this.netCpu : net.cpu;
+    const looks = this.lobbyLooks();
     ctx.textAlign = "left";
     ctx.font = font(13);
     for (let i = 0; i < MAX_TANKS; i++) {
       const y = 166 + i * 16;
-      const filled = i < humans + cpu;
-      ctx.fillStyle = filled ? PLAYER_COLORS[i] : C.dgray;
-      ctx.fillText(filled ? seatName(i, humans, cpu, this.difficulty) : "--", 170, y);
+      const filled = i < humans + cpu && !!looks[i];
+      ctx.fillStyle = filled ? hueColor(looks[i].hue) : C.dgray;
+      ctx.fillText(filled ? looks[i].name : "--", 170, y);
       let status = "open seat";
       if (i === 0) status = "host";
       else if (i < humans) status = "ready";
@@ -5190,29 +5781,29 @@
         ctx.fillText(how, 440, 236 + 2 * 16 + 1);
         ctx.font = font(13);
       }
-      this.drawLobbyButton(ctx, "share", url ? "COPY LINK" : "COPY CODE", 196, C.lcyan);
+      this.drawLobbyButton(ctx, "tank", "MY TANK", 132, C.white);
+      this.drawLobbyButton(ctx, "share", url ? "COPY LINK" : "COPY CODE", 263, C.lcyan);
       const canStart = humans + cpu >= 2;
-      this.drawLobbyButton(ctx, "start", "START", 330, canStart ? C.lgreen : C.dgray);
+      this.drawLobbyButton(ctx, "start", "START", 394, canStart ? C.lgreen : C.dgray);
       ctx.textAlign = "center";
       ctx.fillStyle = C.gray;
       ctx.font = font(11);
-      ctx.fillText("↑ ↓ ← → settings    C copy link    ENTER start    ESC close", W / 2, 330);
+      ctx.fillText("↑ ↓ ← → settings   C copy link   N name & color   ENTER start   ESC close", W / 2, 330);
     } else {
       ctx.textAlign = "center";
       ctx.fillStyle = Math.floor(this.time * 2) % 2 ? C.yellow : C.white;
       ctx.font = font(13, true);
       ctx.fillText("WAITING FOR THE HOST TO START", W / 2, 254);
-      this.drawLobbyButton(ctx, "leave", "LEAVE", 263, C.lred);
+      this.drawLobbyButton(ctx, "tank", "MY TANK", 196, C.white);
+      this.drawLobbyButton(ctx, "leave", "LEAVE", 330, C.lred);
+      ctx.textAlign = "center";
       ctx.fillStyle = C.gray;
       ctx.font = font(11);
-      ctx.fillText("ESC  leave", W / 2, 330);
+      ctx.fillText("N  name & color     ESC  leave", W / 2, 330);
     }
   };
 
-  Game.prototype.drawLobbyButton = function (ctx, id, label, x, color) {
-    const y = 290;
-    const w = 114;
-    const h = 22;
+  function menuButton(ctx, x, y, w, h, label, color) {
     if (MODERN) {
       key(ctx, x, y, w, h, PAPER, false);
     } else {
@@ -5228,6 +5819,13 @@
     ctx.fillText(label, x + w / 2, y + h / 2 + 1);
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
+  }
+
+  Game.prototype.drawLobbyButton = function (ctx, id, label, x, color) {
+    const y = 290;
+    const w = 114;
+    const h = 22;
+    menuButton(ctx, x, y, w, h, label, color);
     this.lobbyBoxes.push({ id: id, x: x, y: y, w: w, h: h });
   };
 
@@ -5303,8 +5901,8 @@
       ctx.fillText((sel ? "> " : "  ") + r.code, 146, y);
       ctx.font = font(11);
       ctx.fillStyle = C.white;
-      let who = r.humans + "/" + MAX_TANKS + " players";
-      if (r.cpu) who += " · " + r.cpu + " cpu " + DIFF_LABELS[r.diff].toLowerCase();
+      let who = (r.name ? r.name + " · " : "") + r.humans + "/" + MAX_TANKS;
+      who += r.cpu ? " · " + r.cpu + " cpu " + DIFF_LABELS[r.diff].toLowerCase() : " players";
       if (r.bot) {
         who = "bot room · you + " + r.cpu + " cpu " + DIFF_LABELS[r.diff].toLowerCase();
         ctx.fillStyle = C.gray;
@@ -5404,6 +6002,7 @@
 
     if (MENU_MODES[this.mode]) {
       if (this.mode === "title") this.drawTitle(ctx);
+      else if (this.mode === "setup") this.drawSetup(ctx);
       else if (this.mode === "lobby") this.drawLobby(ctx);
       else if (this.mode === "join") this.drawJoin(ctx);
       else this.drawNetDown(ctx);
@@ -5632,6 +6231,8 @@
   // ---------------------------------------------------------------------------
   const VIEW_KEY = "tankwars-view";
   const REDUCE_MOTION = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  // A finger, not a mouse: no keyboard to type on the canvas with.
+  const COARSE = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
 
   Game.prototype.setView = function (on) {
     on = !!(on && window.TankView3D && window.TankView3D.supported);
@@ -5657,7 +6258,7 @@
       focusX = this.current().x;
       focusY = this.current().y;
     }
-    const typing = this.mode === "join";
+    const typing = this.mode === "join" || this.mode === "setup";
     const pic = this.v3.render(this, {
       modern: MODERN,
       scale: this.scale,
@@ -5695,37 +6296,40 @@
   // ---------------------------------------------------------------------------
   /** Palettes, fonts, sounds and canvas resolution for an era; what's on screen is recolored. */
   Game.prototype.setEra = function (era) {
-    const oldColors = PLAYER_COLORS.slice();
-    const oldDims = PLAYER_DIM.slice();
     MODERN = era === "2026";
     Object.assign(C, MODERN ? PALETTE_2026 : VGA);
-    const keys = MODERN ? PLAYER_KEYS_2026 : PLAYER_KEYS;
-    for (let i = 0; i < keys.length; i++) {
-      PLAYER_COLORS[i] = C[keys[i]];
-      PLAYER_DIM[i] = MODERN ? PLAYER_DIM_2026[i] : C[PLAYER_DIM_KEYS[i]];
-    }
-    // Tanks change color by seat (P1 is cyan in 1990, orange in 2026), so their
-    // colors are swapped seat for seat; everything else follows its palette name.
-    const seat = Object.create(null);
-    for (let i = 0; i < oldColors.length; i++) {
-      seat[oldColors[i]] = PLAYER_COLORS[i];
-      seat[oldDims[i]] = PLAYER_DIM[i];
-    }
-    function recolor(list, fields, bySeat) {
+    // Tanks keep their color number (number 0 is cyan in 1990 and orange in
+    // 2026), and so does anything drawn in a tank's color. Everything else
+    // follows its palette name.
+    function recolor(list, fields) {
       if (!list) return;
       for (let i = 0; i < list.length; i++) {
         for (let f = 0; f < fields.length; f++) {
           const v = list[i][fields[f]];
-          if (v) list[i][fields[f]] = (bySeat && seat[v]) || tint(v);
+          if (v) list[i][fields[f]] = tint(v);
         }
       }
     }
-    recolor(this.tanks, ["color", "dim"], true);
-    for (let i = 0; i < this.tanks.length; i++) recolor(this.tanks[i].bits, ["c"], true);
-    recolor(this.roster, ["color", "dim"], true);
-    recolor(this.roundLines, ["color"], true);
+    function byHue(list) {
+      if (!list) return;
+      for (let i = 0; i < list.length; i++) {
+        list[i].color = hueColor(list[i].hue);
+        list[i].dim = hueDim(list[i].hue);
+      }
+    }
+    byHue(this.tanks);
+    byHue(this.roster);
+    for (let i = 0; i < this.tanks.length; i++) {
+      const bits = this.tanks[i].bits || [];
+      for (let b = 0; b < bits.length; b++) bits[b].c = bits[b].own ? this.tanks[i].color : tint(bits[b].c);
+    }
+    for (let i = 0; i < this.roundLines.length; i++) {
+      const line = this.roundLines[i];
+      const r = this.roster && this.roster[line.id];
+      line.color = r ? r.color : tint(line.color);
+    }
     recolor(this.callouts, ["color"]);
-    if (this.cheer) recolor([this.cheer], ["color"], true);
+    if (this.cheer) this.cheer.color = this.cheer.hue >= 0 ? hueColor(this.cheer.hue) : tint(this.cheer.color);
     recolor(this.particles, ["c"]);
     recolor(this.stars, ["c"]);
     this.paperSky = null;
@@ -6243,7 +6847,33 @@
       game.chatOpen = false;
     });
   }
+  // Name entry on a phone. The canvas can't raise a keyboard, so tapping a name
+  // box focuses this unseen text box and the name screen shows what it holds.
+  const nameEntry = document.getElementById("tank-name");
+  if (nameEntry) {
+    game.askName = function (value) {
+      nameEntry.value = value;
+      nameEntry.focus();
+    };
+    nameEntry.addEventListener("input", function () {
+      if (game.mode === "setup") game.setupName(game.setup.row, nameEntry.value);
+    });
+    nameEntry.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        canvas.focus();
+      }
+    });
+    nameEntry.addEventListener("focus", function () {
+      game.nameFocus = true;
+    });
+    nameEntry.addEventListener("blur", function () {
+      game.nameFocus = false;
+    });
+  }
+
   function syncChatBox() {
+    if (nameEntry && document.activeElement === nameEntry && game.mode !== "setup") canvas.focus();
     if (!chatForm) return;
     const net = game.net;
     const on = !!(net && (net.host ? net.code : net.seat >= 0));
@@ -6337,6 +6967,10 @@
         }
       }
       this.startFromTitle();
+      return;
+    }
+    if (this.mode === "setup") {
+      this.setupClick(p);
       return;
     }
     if (this.mode === "lobby") {
