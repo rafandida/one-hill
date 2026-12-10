@@ -28,6 +28,7 @@ What's on the hill:
 - **Couch warfare.** Hotseat for 2–4 people on one keyboard, with a `LOOK AWAY` screen so nobody peeks at your aim.
 - **Online with a five-letter code.** Send a friend `K7Q4M` and you're on the same hill, peer-to-peer, with no server to run.
 - **Public rooms.** Nobody to send a code to? Set your room to PUBLIC and it shows up in a list on the front page and on the join screen, for anyone to walk into.
+- **Your name on the tank.** Call it something better than `P1` and pick its color. The name shows in the top bar, the chat, the public room list and the result card.
 - **Bragging rights.** Finish a series and the game hands you a result card of the final blow, ready to post.
 - **Bleeps and booms.** Every sound is synthesized live in the browser with Web Audio oscillators and noise.
 - **1990 or 2026.** Flip the switch in the menu bar and the whole thing, front page and game, jumps 36 years: dot-matrix type, warm-gray hardware, black ink, one signal orange, and rounder synth sounds. Same hill, same physics, same opponents.
@@ -174,6 +175,7 @@ A match is a **best of 5**: first tank to **3 hill wins** takes the series (or t
 | **CPU TANKS** | (vs CPU) 1, 2, or 3. With more than one it is a free-for-all: *Viper*, *Hammer*, and *Brutus* shoot whoever is closest, including each other |
 | **PLAYERS** | (hotseat) 2, 3, or 4 |
 | **ROOM** | (online) **HOST** opens a room and shows an invite code · **JOIN** asks for a friend's code |
+| **TANK** | Your tank's color and name. **Enter** on this row (or a click) opens the name screen. In hotseat it reads **TANKS** and covers every seat |
 | **SOUND** | On / Off |
 
 **← →** change the highlighted value · **↑ ↓** move between rows · **Enter** or **click** to start · **Esc** back to the front page.
@@ -181,6 +183,20 @@ A match is a **best of 5**: first tank to **3 hill wins** takes the series (or t
 The game fills the browser window. The bar above it has **◄ EXIT TO HOME** and a **FULL SCREEN** button (hidden on iPhone, which can't do full screen for a page).
 
 Hotseat opens on `P1 — LOOK AWAY` before the hill is shown, then blanks again before every later human turn. Press **Enter** when the keyboard has been passed.
+
+## Names and colors
+
+Every human tank can have a name and a color. Pick the **TANK** row on the title screen and press **Enter**, or press **N** (or **MY TANK**) in an online room.
+
+- **Name.** Just type. Up to 8 characters: letters, digits, spaces, `-` and `_`, shown in capitals. Leave the box empty and the tank keeps its seat number (`P1`, `P2`…). The CPU tanks' names (ROOKIE, LOBBER, WINDMASTER, VIPER, HAMMER, BRUTUS) can't be taken.
+- **Color.** **← →** step through six colors, or click one. In 1990 they are cyan, magenta, yellow, green, red and white; in 2026 the same six read as orange, blue, pink, green, ochre and purple. A tank keeps its place in that list when the era changes, so the cyan tank of 1990 is the orange tank of 2026.
+- **Hotseat.** The screen has a row per player: **↑ ↓** move between them. Two tanks can't share a color. A color someone else holds is faded and the arrow keys step past it; click it and the two players swap.
+- **Phones.** Tap a name box to bring up the keyboard, tap a color to take it, tap **DONE**.
+- **Enter** or **DONE** saves, **Esc** leaves. Names and colors are kept in this browser's local storage, for up to four players, and nowhere else.
+
+CPU tanks take whatever colors are left, so picking green doesn't give you a green opponent. On the Daily Hill the name and color are yours too; they change nothing about the hill.
+
+Online, each player brings their own name and color into the room. If two players want the same name or the same color, whoever joined first keeps it: the other shows as their seat number, or in the first free color. The name screen warns about a color that's taken, the room screen lists everyone as they will appear, and it can all be changed until the host presses START.
 
 ## Daily Hill
 
@@ -215,7 +231,7 @@ A host can put a room on a public list, so people who don't know each other can 
 - On the room screen, switch **ROOM LIST** from PRIVATE to **PUBLIC**. Rooms start PRIVATE, so games with friends stay unlisted. `play.html?host&public` opens a room that is already public.
 - A public room is listed while it has a free human seat and the game hasn't started. It leaves the list when the host presses START, switches back to PRIVATE, or closes the room.
 - The list shows on the front page (the **PUBLIC ROOMS** section, with a JOIN button per room) and on the game's **JOIN** screen under the code boxes: click a row, or press **↓** to pick one and **Enter** to join.
-- Each entry shows the invite code, how many players are in, and any CPU tanks and their difficulty.
+- Each entry shows the invite code, the host's name if they gave their tank one, how many players are in, and any CPU tanks and their difficulty.
 
 **Bot rooms.** So the list is never a dead end, three bot rooms are always offered under it, on the front page and on the join screen: **WARM-UP** (1 CPU, easy), **SKIRMISH** (2 CPU, normal) and **BRAWL** (3 CPU, hard). They are labelled as bot rooms. Picking one opens a real public room of your own with the CPU tanks already seated (`play.html?host&public&cpu=2&diff=1`). You can press START against the bots at once; until you do, the room is on the public list, and any human who joins takes a bot's seat.
 
@@ -225,7 +241,7 @@ There is still no game server. One browser holds the list: whoever first registe
 
 Every online room has a chat box under the screen, from the room screen through the whole series. Click it or press **/** to type, **Enter** to send, **Esc** to hand the keys back to the game. While the box has the keyboard, nothing you type moves your tank. The newest lines show at the bottom-left of the screen for ten seconds; open the box to see the last thirty.
 
-Guests send lines to the host, and the host stamps each one with the sender's seat before passing it on, so nobody can speak as someone else. Lines are plain text, cut to 80 characters, and a seat can send one every half second. There is no word filter and no way to mute a player yet.
+Each line is headed by the sender's tank name, in the tank's color. Guests send lines to the host, and the host stamps each one with the sender's seat before passing it on, so nobody can speak as someone else. Lines are plain text, cut to 80 characters, and a seat can send one every half second. There is no word filter and no way to mute a player yet.
 
 How it plays:
 
@@ -233,10 +249,10 @@ How it plays:
 - Your tank wears a **YOU** tag. The top-right corner shows `YOUR SHOT 0:45` or `P2 AIMING 0:31`.
 - Every turn has a **45-second shot clock**. When it runs out your current aim fires. If a player goes silent, the host fires their last aim shortly after.
 - Between hills everyone shops at the same time. The next hill starts when all players press **DONE**.
-- If a guest leaves, a bot takes over their tank (`P2-BOT`) and the series carries on. If the host leaves, the series ends for everyone. **Esc** leaves the room.
+- If a guest leaves, a bot takes over their tank (`P2-BOT`, or `MAYA-BOT` if it had a name) and the series carries on. If the host leaves, the series ends for everyone. **Esc** leaves the room.
 - A room cannot be joined once the series has started.
 
-How it works: the browsers connect peer-to-peer over WebRTC using [PeerJS](https://peerjs.com/), which is loaded from a CDN only when you pick ONLINE. The free PeerJS cloud broker introduces the players; after that, game data goes directly between browsers (or through PeerJS's public relay when a strict NAT blocks a direct link). The host owns every random roll (maps, wind, crates, CPU aim) and sends a snapshot at the start of each turn. Shots travel as angle, power, and weapon. Every screen flies them itself on the same fixed 1/120 s step, so all screens see the same result, and the next snapshot corrects any rounding drift.
+How it works: the browsers connect peer-to-peer over WebRTC using [PeerJS](https://peerjs.com/), which is loaded from a CDN only when you pick ONLINE. The free PeerJS cloud broker introduces the players; after that, game data goes directly between browsers (or through PeerJS's public relay when a strict NAT blocks a direct link). The host owns every random roll (maps, wind, crates, CPU aim) and sends a snapshot at the start of each turn. It also settles names and colors: guests say what they would like when they join, and the host answers with the list everyone draws from. Names are cut down to the game's own letters on the way in and again on the way out. Shots travel as angle, power, and weapon. Every screen flies them itself on the same fixed 1/120 s step, so all screens see the same result, and the next snapshot corrects any rounding drift.
 
 To run your own broker instead of the public one (for example if it is down, or you are on a LAN):
 

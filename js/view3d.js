@@ -608,7 +608,9 @@
       return;
     }
 
-    const body = tank.alive ? (tank.flash > 0 ? (m ? o.paper : pal.white) : tank.color) : pal.dgray;
+    // A hit flashes the tank white (paper in 2026). A white tank flashes yellow instead.
+    const flash = m ? o.paper : tank.color === pal.white ? pal.yellow : pal.white;
+    const body = tank.alive ? (tank.flash > 0 ? flash : tank.color) : pal.dgray;
     const dim = m ? pal.black : tank.alive ? tank.dim : pal.black;
     // Tracks, belly, hull, turret.
     solid.box(x, y - 2, 5.4, 8, 2, 1.7, dim);
